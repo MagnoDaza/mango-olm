@@ -1,6 +1,6 @@
 services:
   olm:
-    image: fosrl/olm:latest
+    build: .
     container_name: olm
     restart: unless-stopped
     environment:

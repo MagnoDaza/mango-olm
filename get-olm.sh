@@ -1,9 +1,9 @@
 #!/bin/bash
 
 # Get Olm - Cross-platform installation script
-# Usage: curl -fsSL https://raw.githubusercontent.com/fosrl/olm/refs/heads/main/get-olm.sh | bash
+# Usage: bash ./get-olm.sh
 #
-# Options (pass after `bash -s --`, e.g. `... | bash -s -- --version 1.10.1`):
+# Options (e.g. `bash ./get-olm.sh --version 1.10.1`):
 #   --version <version>  Install a specific release instead of the latest.
 #                        Can also be set with OLM_VERSION.
 
@@ -17,7 +17,7 @@ NC='\033[0m' # No Color
 
 # GitHub repository info
 REPO="fosrl/olm"
-RELEASE_API_URL="https://api.fossorial.io/api/v1/versions/olm"
+RELEASE_API_URL="https://api.github.com/repos/${REPO}/releases"
 
 # Function to print colored output
 print_status() {
@@ -45,31 +45,35 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-# Fetch the latest release info (version and asset checksums) from the
-# Fossorial API into RELEASE_INFO. Returns 1 if it isn't available.
+# Fetch GitHub release metadata into RELEASE_INFO. Returns 1 if unavailable.
 RELEASE_INFO=""
 fetch_release_info() {
+    local release_url="${RELEASE_API_URL}/$1"
     if command -v curl >/dev/null 2>&1; then
-        RELEASE_INFO=$(curl -fsSL "$RELEASE_API_URL" 2>/dev/null || true)
+        RELEASE_INFO=$(curl -fsSL "$release_url" 2>/dev/null) || RELEASE_INFO=""
     else
-        RELEASE_INFO=$(wget -qO- "$RELEASE_API_URL" 2>/dev/null || true)
+        RELEASE_INFO=$(wget -qO- "$release_url" 2>/dev/null) || RELEASE_INFO=""
     fi
-    RELEASE_INFO=$(printf '%s' "$RELEASE_INFO" | tr -d '\n\r')
     [ -n "$RELEASE_INFO" ]
 }
 
-# latestVersion from RELEASE_INFO, without a leading "v". Parsed without jq.
+# The release tag determines the download URL for the same release.
 release_info_version() {
-    printf '%s' "$RELEASE_INFO" |
-        sed -n 's/.*"latestVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
-        sed 's/^v//'
+    printf '%s\n' "$RELEASE_INFO" |
+        sed -n 's/^  "tag_name": "\([0-9A-Za-z.+-][0-9A-Za-z.+-]*\)",*$/\1/p'
 }
 
-# Published sha256 of a release asset from RELEASE_INFO, or nothing.
+# Match the download URL and digest within the same GitHub release asset.
 release_info_digest() {
-    asset_re=$(printf '%s' "$1" | sed 's/[][\.*^$/]/\\&/g')
-    printf '%s' "$RELEASE_INFO" |
-        sed -n "s/.*\"${asset_re}\"[[:space:]]*:[[:space:]]*\"\([0-9a-f]\{64\}\)\".*/\1/p"
+    printf '%s\n' "$RELEASE_INFO" |
+        awk -F '"' -v url="${BASE_URL}/$1" '
+            /^    \{$/ { asset_url = digest = "" }
+            /^      "browser_download_url":/ { asset_url = $4 }
+            /^      "digest":/ && $4 ~ /^sha256:[0-9a-f]+$/ && length($4) == 71 {
+                digest = substr($4, 8)
+            }
+            /^    \}/ && asset_url == url && digest != "" { print digest; exit }
+        '
 }
 
 # sha256 of a file, with whichever tool this system has.
@@ -140,17 +144,9 @@ parse_args() {
     done
 }
 
-# Set VERSION and BASE_URL for the release to install: the requested version,
-# else the latest from the Fossorial API, else GitHub's latest release (which
-# is a plain redirect, not a rate-limited GitHub API call). RELEASE_INFO is
-# cleared unless it describes the chosen version, so its checksums are only
-# ever used for the release they belong to.
+# Set VERSION and BASE_URL from the requested release or GitHub's latest.
+# Use GitHub's direct download redirect if the latest metadata is unavailable.
 resolve_release() {
-    latest=""
-    if fetch_release_info; then
-        latest=$(release_info_version)
-    fi
-
     if [ -n "$REQUESTED_VERSION" ]; then
         VERSION=$(printf '%s' "$REQUESTED_VERSION" | sed 's/^v//')
         case "$VERSION" in
@@ -161,14 +157,13 @@ resolve_release() {
         esac
         print_status "Requested version: v${VERSION}"
         BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
-        if [ "$VERSION" != "$latest" ]; then
-            RELEASE_INFO=""
-        fi
+        fetch_release_info "tags/${VERSION}" || true
         return
     fi
 
-    if [ -n "$latest" ]; then
-        VERSION="$latest"
+    fetch_release_info latest || true
+    VERSION=$(release_info_version)
+    if [ -n "$VERSION" ]; then
         print_status "Latest version: v${VERSION}"
         BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
     else
