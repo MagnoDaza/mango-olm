@@ -4,6 +4,7 @@ services:
     container_name: olm
     restart: unless-stopped
     environment:
+      # Mango server URL
       - PANGOLIN_ENDPOINT=https://example.com
       - OLM_ID=vdqnz8rwgb95cnp 
       - OLM_SECRET=1sw05qv1tkfdb1k81zpw05nahnnjvmhxjvf746umwagddmdg 

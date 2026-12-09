@@ -1,9 +1,9 @@
-#!/bin/bash
+#!/bin/sh
 
 # Get Olm - Cross-platform installation script
-# Usage: bash ./get-olm.sh
+# Usage: sh ./get-olm.sh
 #
-# Options (e.g. `bash ./get-olm.sh --version 1.10.1`):
+# Options (e.g. `sh ./get-olm.sh --version v1.10.1`):
 #   --version <version>  Install a specific release instead of the latest.
 #                        Can also be set with OLM_VERSION.
 
@@ -16,22 +16,22 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 # GitHub repository info
-REPO="fosrl/olm"
+REPO="MagnoDaza/mango-olm"
 RELEASE_API_URL="https://api.github.com/repos/${REPO}/releases"
 
 # Function to print colored output
 print_status() {
-    echo -e "${GREEN}[INFO]${NC} $1"
+    printf '%b[INFO]%b %s\n' "$GREEN" "$NC" "$1"
 }
 
 # Warnings and errors go to stderr so they still show up when printed from
 # inside a $(...) command substitution.
 print_warning() {
-    echo -e "${YELLOW}[WARN]${NC} $1" >&2
+    printf '%b[WARN]%b %s\n' "$YELLOW" "$NC" "$1" >&2
 }
 
 print_error() {
-    echo -e "${RED}[ERROR]${NC} $1" >&2
+    printf '%b[ERROR]%b %s\n' "$RED" "$NC" "$1" >&2
 }
 
 # Temporary download directory, removed on exit. A fresh mktemp directory
@@ -42,13 +42,13 @@ cleanup() {
         rm -rf "$TMP_DIR"
     fi
 }
-trap cleanup EXIT
+trap cleanup 0
 trap 'exit 1' INT TERM
 
 # Fetch GitHub release metadata into RELEASE_INFO. Returns 1 if unavailable.
 RELEASE_INFO=""
 fetch_release_info() {
-    local release_url="${RELEASE_API_URL}/$1"
+    release_url="${RELEASE_API_URL}/$1"
     if command -v curl >/dev/null 2>&1; then
         RELEASE_INFO=$(curl -fsSL "$release_url" 2>/dev/null) || RELEASE_INFO=""
     else
@@ -148,14 +148,15 @@ parse_args() {
 # Use GitHub's direct download redirect if the latest metadata is unavailable.
 resolve_release() {
     if [ -n "$REQUESTED_VERSION" ]; then
-        VERSION=$(printf '%s' "$REQUESTED_VERSION" | sed 's/^v//')
+        VERSION=${REQUESTED_VERSION#v}
         case "$VERSION" in
             ""|*[!0-9A-Za-z.+-]*)
                 print_error "Invalid version: ${REQUESTED_VERSION}"
                 exit 1
                 ;;
         esac
-        print_status "Requested version: v${VERSION}"
+        VERSION="v${VERSION}"
+        print_status "Requested version: ${VERSION}"
         BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
         fetch_release_info "tags/${VERSION}" || true
         return
@@ -164,7 +165,7 @@ resolve_release() {
     fetch_release_info latest || true
     VERSION=$(release_info_version)
     if [ -n "$VERSION" ]; then
-        print_status "Latest version: v${VERSION}"
+        print_status "Latest version: ${VERSION}"
         BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
     else
         VERSION=""
@@ -177,14 +178,11 @@ resolve_release() {
 
 # Detect OS and architecture
 detect_platform() {
-    local os arch
-    
     # Detect OS
     case "$(uname -s)" in
         Linux*)     os="linux" ;;
         Darwin*)    os="darwin" ;;
         MINGW*|MSYS*|CYGWIN*) os="windows" ;;
-        FreeBSD*)   os="freebsd" ;;
         *)
             print_error "Unsupported operating system: $(uname -s)"
             exit 1
@@ -195,39 +193,29 @@ detect_platform() {
     case "$(uname -m)" in
         x86_64|amd64)   arch="amd64" ;;
         arm64|aarch64)  arch="arm64" ;;
-        armv7l|armv6l)  
-            if [ "$os" = "linux" ]; then
-                if [ "$(uname -m)" = "armv6l" ]; then
-                    arch="arm32v6"
-                else
-                    arch="arm32"
-                fi
-            else
-                arch="arm64"  # Default for non-Linux ARM
-            fi
-            ;;
-        riscv64)        
-            if [ "$os" = "linux" ]; then
-                arch="riscv64"
-            else
-                print_error "RISC-V architecture only supported on Linux"
-                exit 1
-            fi
-            ;;
+        armv7l)         arch="arm32" ;;
+        armv6l)         arch="arm32v6" ;;
+        riscv64)        arch="riscv64" ;;
         *)
             print_error "Unsupported architecture: $(uname -m)"
             exit 1
             ;;
     esac
     
-    echo "${os}_${arch}"
+    case "${os}_${arch}" in
+        linux_*|darwin_amd64|darwin_arm64|windows_amd64)
+            printf '%s\n' "${os}_${arch}"
+            ;;
+        *)
+            print_error "No release asset for ${os}/${arch}"
+            exit 1
+            ;;
+    esac
 }
 
 # Get installation directory
 get_install_dir() {
-    local platform="$1"
-    
-    if [[ "$platform" == *"windows"* ]]; then
+    if [ "$1" = windows_amd64 ]; then
         echo "$HOME/bin"
     else
         # For Unix-like systems, prioritize system-wide directories for sudo access
@@ -245,11 +233,9 @@ get_install_dir() {
 
 # Check if we need sudo for installation
 need_sudo() {
-    local install_dir="$1"
-    
     # If installing to system directory and we don't have write permission, need sudo
-    if [[ "$install_dir" == "/usr/local/bin" || "$install_dir" == "/usr/bin" ]]; then
-        if [ ! -w "$install_dir" ] 2>/dev/null; then
+    if [ "$1" = /usr/local/bin ] || [ "$1" = /usr/bin ]; then
+        if [ ! -w "$1" ] 2>/dev/null; then
             return 0  # Need sudo
         fi
     fi
@@ -257,26 +243,26 @@ need_sudo() {
 }
 
 # Download and install olm
-install_olm() {
-    local platform="$1"
-    local install_dir="$2"
-    local binary_name="olm_${platform}"
-    local exe_suffix=""
+install_olm() (
+    platform="$1"
+    install_dir="$2"
+    binary_name="olm_${platform}"
+    exe_suffix=""
     
     # Add .exe suffix for Windows
-    if [[ "$platform" == *"windows"* ]]; then
+    if [ "$platform" = windows_amd64 ]; then
         binary_name="${binary_name}.exe"
         exe_suffix=".exe"
     fi
     
-    local download_url="${BASE_URL}/${binary_name}"
-    local temp_file="${TMP_DIR}/olm${exe_suffix}"
-    local final_path="${install_dir}/olm${exe_suffix}"
+    download_url="${BASE_URL}/${binary_name}"
+    temp_file="${TMP_DIR}/olm${exe_suffix}"
+    final_path="${install_dir}/olm${exe_suffix}"
     
     print_status "Downloading olm from ${download_url}"
     
     # Download the binary
-    local download_failed=""
+    download_failed=""
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL "$download_url" -o "$temp_file" || download_failed=1
     else
@@ -291,7 +277,7 @@ install_olm() {
     verify_checksum "$temp_file" "$binary_name"
     
     # Check if we need sudo for installation
-    local use_sudo=""
+    use_sudo=""
     if need_sudo "$install_dir"; then
         print_status "Administrator privileges required for system-wide installation"
         if command -v sudo >/dev/null 2>&1; then
@@ -321,25 +307,28 @@ install_olm() {
     print_status "olm installed to ${final_path}"
     
     # Check if install directory is in PATH (only warn for non-system directories)
-    if [[ "$install_dir" != "/usr/local/bin" && "$install_dir" != "/usr/bin" ]]; then
-        if [[ ":${PATH}:" != *":${install_dir}:"* ]]; then
-            print_warning "Install directory ${install_dir} is not in your PATH."
-            print_warning "Add it to your PATH by adding this line to your shell profile:"
-            print_warning "  export PATH=\"${install_dir}:\$PATH\""
-        fi
+    if [ "$install_dir" != /usr/local/bin ] && [ "$install_dir" != /usr/bin ]; then
+        case ":${PATH}:" in
+            *":${install_dir}:"*) ;;
+            *)
+                print_warning "Install directory ${install_dir} is not in your PATH."
+                print_warning "Add it to your PATH by adding this line to your shell profile:"
+                print_warning "  export PATH=\"${install_dir}:\$PATH\""
+                ;;
+        esac
     fi
-}
+)
 
 # Verify installation
-verify_installation() {
-    local install_dir="$1"
-    local exe_suffix=""
+verify_installation() (
+    install_dir="$1"
+    exe_suffix=""
     
-    if [[ "$PLATFORM" == *"windows"* ]]; then
+    if [ "$PLATFORM" = windows_amd64 ]; then
         exe_suffix=".exe"
     fi
     
-    local olm_path="${install_dir}/olm${exe_suffix}"
+    olm_path="${install_dir}/olm${exe_suffix}"
     
     if [ -f "$olm_path" ] && [ -x "$olm_path" ]; then
         print_status "Installation successful!"
@@ -349,7 +338,7 @@ verify_installation() {
         print_error "Installation failed. Binary not found or not executable."
         return 1
     fi
-}
+)
 
 # Main installation process
 main() {
@@ -376,7 +365,7 @@ main() {
     print_status "Install directory: ${INSTALL_DIR}"
     
     # Inform user about system-wide installation
-    if [[ "$INSTALL_DIR" == "/usr/local/bin" || "$INSTALL_DIR" == "/usr/bin" ]]; then
+    if [ "$INSTALL_DIR" = /usr/local/bin ] || [ "$INSTALL_DIR" = /usr/bin ]; then
         print_status "Installing system-wide for sudo access"
     fi
     
@@ -386,10 +375,10 @@ main() {
     # Verify installation
     if verify_installation "$INSTALL_DIR"; then
         print_status "olm is ready to use!"
-        if [[ "$INSTALL_DIR" == "/usr/local/bin" || "$INSTALL_DIR" == "/usr/bin" ]]; then
+        if [ "$INSTALL_DIR" = /usr/local/bin ] || [ "$INSTALL_DIR" = /usr/bin ]; then
             print_status "olm is installed system-wide and accessible via sudo"
         fi
-        if [[ "$PLATFORM" == *"windows"* ]]; then
+        if [ "$PLATFORM" = windows_amd64 ]; then
             print_status "Run 'olm --help' to get started"
         else
             print_status "Run 'olm --help' or 'sudo olm --help' to get started"
